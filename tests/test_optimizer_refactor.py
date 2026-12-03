@@ -10,7 +10,10 @@ from scipy.spatial.distance import pdist
 
 from carbon_sink.optimizer import generate_planting_units, score_planting_units, optimize_planting_budget
 
-data_root = r"C:\Users\adity\Desktop\SL\UEHIS_Production_2026"
+data_root = os.environ.get(
+    "UEHIS_DATA_ROOT",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "UEHIS_Production_2026"),
+)
 cand_path = os.path.join(data_root, "pune_planting_candidates.geojson")
 scores_path = os.path.join(data_root, "pune_uehi_scores_phase3_production_2026.csv")
 carbon_path = os.path.join(data_root, "pune_carbon_production_2026.csv")

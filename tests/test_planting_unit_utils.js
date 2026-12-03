@@ -15,11 +15,8 @@ let utils;
 try {
   let ts;
   const localTsPath = path.resolve(__dirname, '../frontend/node_modules/typescript');
-  const fallbackTsPath = 'C:/Users/adity/Desktop/SL/frontend/node_modules/typescript';
   if (fs.existsSync(localTsPath)) {
     ts = require(localTsPath);
-  } else if (fs.existsSync(fallbackTsPath)) {
-    ts = require(fallbackTsPath);
   } else {
     ts = require('typescript');
   }

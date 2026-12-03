@@ -70,13 +70,14 @@ def initialize_gee(force: bool = False) -> None:
 
     if sa_json and sa_json.strip():
         try:
-            key_data = json.loads(sa_json)
+            key_data = json.loads(sa_json, strict=False)
         except Exception as json_err:
             logger.error("Failed to parse GEE_SERVICE_ACCOUNT_JSON: %s", json_err)
             raise RuntimeError(f"Invalid GEE_SERVICE_ACCOUNT_JSON: {json_err}") from json_err
 
         email = key_data.get('client_email')
-        credentials = ee.ServiceAccountCredentials(email, key_data=key_data)
+        # ee.ServiceAccountCredentials expects key_data as a JSON string, not a dict
+        credentials = ee.ServiceAccountCredentials(email, key_data=json.dumps(key_data))
         ee.Initialize(credentials=credentials, project=project)
         logger.info("[GEE] Initialised with Service Account credentials from JSON environment variable.")
     elif sa_file and os.path.exists(sa_file):
@@ -104,10 +105,10 @@ def fetch_canopy_height(geom_wgs84: dict) -> float:
             return res['features'][0]['properties'].get('mean', 0.0)
         return 0.0
     except ee.EEException as e:
-        logger.error(f"GEE Service Unavailable")
+        logger.exception("GEE Service Unavailable: %s", e)
         raise HTTPException(status_code=503, detail="Earth Engine service unavailable")
     except Exception as e:
-        logger.error(f"GEE Fetch Error")
+        logger.exception("GEE Fetch Error: %s", e)
         raise HTTPException(status_code=503, detail="Earth Engine service unavailable")
 
 def aggregate_study_area_carbon(geom_wgs84: dict) -> dict:

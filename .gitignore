@@ -16,6 +16,7 @@ env/
 # --- Credentials & local config ---
 .env
 .env.*
+!.env.example
 *.pem
 *.crt
 *-project-*.json
@@ -60,7 +61,7 @@ Thumbs.db
 *.docx
 
 # --- Large images (generated maps/previews) ---
-pune_study_area_map.png
+/pune_study_area_map.png
 pune_study_area_map_labeled.png
 kothrud_labels_preview.png
 kothrud_pune_composite.tif
@@ -110,7 +111,7 @@ temp.txt
 
 # --- Semantic validation images & local previews ---
 UEHIS_Production_2026/semantic_validation_samples/
-Logo.png
+/Logo.png
 
 # --- Large production datasets & exports (preserved on disk) ---
 UEHIS_Production_2026/*.geojson
@@ -153,4 +154,6 @@ find_exact_pages.py
 find_exact_tables.py
 find_pages.py
 ocr_logbook.ps1
+hf_space_upload/
+hf_gradio_patch/
 

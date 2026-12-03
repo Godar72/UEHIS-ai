@@ -221,7 +221,12 @@ def test_test14_initialize_gee_with_json_secret(monkeypatch):
 
     assert len(mock_creds_called) == 1
     assert mock_creds_called[0]["email"] == "uehis-service@project.iam.gserviceaccount.com"
-    assert mock_creds_called[0]["key_data"]["private_key"] == "dummy"
+    parsed_key_data = (
+        json.loads(mock_creds_called[0]["key_data"])
+        if isinstance(mock_creds_called[0]["key_data"], str)
+        else mock_creds_called[0]["key_data"]
+    )
+    assert parsed_key_data["private_key"] == "dummy"
     assert len(mock_init_called) == 1
     assert mock_init_called[0]["project"] == "test-gee-project"
 

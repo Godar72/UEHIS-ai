@@ -1,8 +1,13 @@
 import csv
+import os
 import psycopg2
 
-db_url = "postgresql://postgres:postgres@127.0.0.1:54223/postgres"
-csv_path = r"C:\Users\adity\Desktop\SL\UEHIS_Production_2026\pune_carbon_production_2026.csv"
+db_url = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:54223/postgres")
+data_root = os.environ.get(
+    "UEHIS_DATA_ROOT",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "UEHIS_Production_2026"),
+)
+csv_path = os.path.join(data_root, "pune_carbon_production_2026.csv")
 
 def main():
     conn = psycopg2.connect(db_url)

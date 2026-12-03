@@ -40,23 +40,35 @@ Serves results through a **FastAPI** REST API and an interactive map dashboard.
 
 ## Quick Start
 
+### 1. Clone & Pull LFS Assets
 ```bash
-# 1. Clone and enter the project
-git clone https://github.com/Godar72/UEHIS-ai.git && cd UEHIS
-
-# 2. Create a virtual environment
-python -m venv .venv && .venv\Scripts\activate   # Windows
-# python -m venv .venv && source .venv/bin/activate  # macOS / Linux
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Configure environment variables
-copy .env.example .env   # then fill in your keys
-
-# 5. Authenticate with Google Earth Engine
-earthengine authenticate
+git clone https://github.com/Godar72/UEHIS-ai.git && cd UEHIS-ai
+git lfs pull   # optional: fetches model weights & training patches
 ```
+
+### 2. Backend (FastAPI)
+```bash
+python -m venv .venv
+.venv\Scripts\activate      # Windows
+# source .venv/bin/activate # macOS / Linux
+
+pip install -r requirements.txt
+copy .env.example .env      # Linux/macOS: cp .env.example .env
+# Fill in DATABASE_URL (Supabase/PostGIS), UEHIS_API_KEY, GEE_PROJECT_ID, etc.
+
+uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### 3. Frontend (Next.js 16)
+```bash
+cd frontend
+npm install
+copy ..\.env.example .env  # or configure frontend/.env with Supabase, MapTiler, Geoapify, and PYTHON_SERVICE_URL=http://127.0.0.1:8000
+npm run dev
+```
+
+### 4. Docker Compose (Full Stack)
+If deploying via `docker compose up -d --build`, place your Supabase root CA certificate at `./prod-ca-2021.crt` (if `PGSSLMODE=verify-full`) and the segmentation raster at `UEHIS_Production_2026/pune_unet_segmentation_FROZEN_2026.tif` before building.
 
 ---
 

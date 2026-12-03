@@ -13,7 +13,10 @@ def get_hash(filepath):
             h.update(chunk)
     return h.hexdigest()
 
-data_root = "C:\\Users\\adity\\Desktop\\SL\\UEHIS_Production_2026"
+data_root = os.environ.get(
+    "UEHIS_DATA_ROOT",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "UEHIS_Production_2026"),
+)
 carbon_csv = os.path.join(data_root, "pune_carbon_production_2026.csv")
 scores_csv = os.path.join(data_root, "pune_uehi_scores_phase3_production_2026.csv")
 grid_geojson = os.path.join(data_root, "pune_pn_grid_250m_2026.geojson")

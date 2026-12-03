@@ -22,8 +22,8 @@ def get_hash(filepath):
     return h.hexdigest()
 
 def run_optimization():
-    data_root = os.environ.get("UEHIS_DATA_ROOT", r"C:\Users\adity\Desktop\SL\UEHIS_Production_2026")
-    data_root = Path(data_root)
+    default_root = Path(__file__).resolve().parent / "UEHIS_Production_2026"
+    data_root = Path(os.environ.get("UEHIS_DATA_ROOT", str(default_root)))
     
     cand_path = data_root / "pune_planting_candidates.geojson"
     manifest_path = data_root / "pune_planting_candidates_manifest.json"

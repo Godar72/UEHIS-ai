@@ -24,17 +24,17 @@ interface ScenarioData {
 const SCENARIO_DESCRIPTIONS: Record<string, { track: string; desc: string; targetScore: string }> = {
   '100k': {
     track: 'Track 01',
-    desc: 'Baseline targeted infill deployment across high-priority thermal heat corridors.',
+    desc: 'Ecological core consolidation across high-UEHI baseline blocks (96.3% Low-risk zones).',
     targetScore: '82.95'
   },
   '250k': {
     track: 'Track 02',
-    desc: 'Expanded municipal public easement and institutional boundary coverage.',
+    desc: 'Expanded municipal open-space coverage extending into Moderate and High vulnerability blocks.',
     targetScore: '65.97'
   },
   '500k': {
     track: 'Track 03',
-    desc: 'Saturated vegetative intervention across all verified non-built opportunity polygons.',
+    desc: 'Broad-extent coverage reaching High and Critical heat-deficit blocks (318,944 High/Critical units).',
     targetScore: '46.04'
   }
 };
@@ -164,11 +164,11 @@ export default function ScenariosPage() {
 
                   <div className={styles.metricsRow}>
                     <div className={styles.metricCell}>
-                      <span className={styles.metricLabel}>Mean UEHI</span>
+                      <span className={styles.metricLabel}>Baseline UEHI</span>
                       <span className={styles.metricValue}>
                         {s.uehi_stats?.mean ? s.uehi_stats.mean.toFixed(2) : meta.targetScore}
                       </span>
-                      <span className={styles.metricSub}>Index score</span>
+                      <span className={styles.metricSub}>Parent block mean</span>
                     </div>
 
                     <div className={styles.metricCell}>
@@ -227,18 +227,18 @@ export default function ScenariosPage() {
           </div>
         </section>
 
-        {/* Stress Index Shift Bar Chart */}
+        {/* Baseline Parent-Block UEHI Profile Bar Chart */}
         <section className={styles.stressChartCard}>
           <div className={styles.chartHeader}>
-            <span className={styles.chartTitle}>Stress Index Shift (UEHI Score Impact)</span>
-            <span className={styles.chartSub}>Lower score = improved ecological health</span>
+            <span className={styles.chartTitle}>Baseline Parent-Block UEHI Profile</span>
+            <span className={styles.chartSub}>Higher UEHI = healthier baseline block (0–100)</span>
           </div>
 
           <div className={styles.chartTracks}>
             {scenarios.map((s, idx) => {
               const score = s.uehi_stats?.mean ? s.uehi_stats.mean : (idx === 0 ? 82.95 : idx === 1 ? 65.97 : 46.04);
-              const fillClass = idx === 0 ? styles.barFillPrimary : idx === 1 ? styles.barFillNavy : styles.barFillGreen;
-              const scoreClass = idx === 2 ? styles.trackRowScoreGreen : styles.trackRowScore;
+              const fillClass = idx === 0 ? styles.barFillGreen : idx === 1 ? styles.barFillNavy : styles.barFillPrimary;
+              const scoreClass = idx === 0 ? styles.trackRowScoreGreen : styles.trackRowScore;
 
               return (
                 <div key={s.id} className={styles.trackRow}>
@@ -265,7 +265,7 @@ export default function ScenariosPage() {
                   <th>Analytical Scenario</th>
                   <th className={styles.num}>Selected Units</th>
                   <th className={styles.num}>Spacing</th>
-                  <th className={styles.num}>Mean UEHI</th>
+                  <th className={styles.num}>Mean Baseline UEHI</th>
                   <th className={styles.num}>Est. Carbon (t CO₂e)</th>
                   <th>Risk Distribution</th>
                   <th>Opportunity Classes</th>
@@ -328,7 +328,7 @@ export default function ScenariosPage() {
               <span className={styles.protocolTitle}>Methodology Protocol</span>
             </div>
             <p className={styles.protocolText}>
-              All scenarios evaluated across non-zero opportunity polygons without violating existing building footprints, road carriageways, or water bodies. Minimum spacing is enforced via planar Euclidean iso-radial buffers.
+              All scenarios are evaluated across verified non-built opportunity polygons without violating existing building footprints, road carriageways, or water bodies, enforcing 10m Euclidean spacing. Because the optimizer ranks units descending by parent-block UEHI (with a 10% penalty beyond 1,000m from water), Track 01 (100k) concentrates in healthier Low-risk baseline blocks (mean 82.95) while Track 02 (250k) and Track 03 (500k) expand into High and Critical heat-deficit zones (lowering cumulative mean baseline UEHI to 46.04).
             </p>
             <div className={styles.protocolMeta}>
               <span>Cadastral Mask: Applied</span>
