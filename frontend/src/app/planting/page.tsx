@@ -54,6 +54,14 @@ function buildCircleGeometry(lat: number, lng: number, radiusMeters: number): Ge
   return circle([lng, lat], radiusMeters / 1000, { units: 'kilometers', steps: 64 }).geometry;
 }
 
+function formatCandidateClass(raw?: string | null): string {
+  if (!raw || raw === 'unknown') return 'Open space';
+  if (raw.includes('public_like')) return 'Public-like open space';
+  if (raw.includes('context_dependent')) return 'Context-dependent';
+  if (raw.includes('other_open_space')) return 'Other open space';
+  return raw;
+}
+
 function latLonToUtm43n(lat: number, lon: number) {
   const a = 6378137;
   const eccSquared = 0.00669438;
@@ -301,7 +309,7 @@ function PlantingPageContent() {
               id: p.planting_unit_id || detail.unit_id || prev.id,
               unitUuid: detail.unit_id,
               parentBlockId: p.parent_block_id ?? prev.parentBlockId,
-              opportunityClass: oppClass ?? 'Not available',
+              opportunityClass: oppClass ?? (prev.opportunityClass && prev.opportunityClass !== 'Unknown' ? prev.opportunityClass : 'Not available'),
               uehi: p.uehi_score !== undefined && p.uehi_score !== null ? Number(p.uehi_score) : null,
               riskLevel: p.risk_level ?? null,
               waterDistance:
@@ -765,7 +773,7 @@ function PlantingPageContent() {
                               onClick={() => handleSelectUnitFromList(feat)}
                               className={`${styles.unitListItem} ${isSel ? styles.unitListItemActive : ''}`}
                             >
-                              <span>{uid.slice(0, 8)}… · {String(props.candidate_class || 'Open space')}</span>
+                              <span>{uid.slice(0, 8)}… · {formatCandidateClass(props.candidate_class ? String(props.candidate_class) : null)}</span>
                               <span>UEHI {uehiVal}</span>
                             </button>
                           );
@@ -799,6 +807,7 @@ function PlantingPageContent() {
             searchResult={searchResult}
             plantingConfig={plantingConfig}
             selectedUnitId={selectedUnit?.id || null}
+            selectedUnitLocation={selectedUnit ? { id: selectedUnit.id, lat: selectedUnit.lat, lng: selectedUnit.lng } : null}
             showUehi={false}
             initialZoom={searchResult ? 14 : 15}
             initialCenter={searchResult ? [searchResult.lng, searchResult.lat] : INITIAL_CENTER}

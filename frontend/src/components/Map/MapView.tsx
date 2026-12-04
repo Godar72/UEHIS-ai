@@ -112,9 +112,16 @@ const DRAW_LINE_PAINT: Record<string, unknown> = {
   'line-dasharray': [2, 2]
 };
 
+const SELECTED_PLANTING_UNIT_GLOW_PAINT: Record<string, unknown> = {
+  'circle-color': '#F36B24',
+  'circle-radius': 14,
+  'circle-opacity': 0.38,
+  'circle-blur': 0.55
+};
+
 const SELECTED_PLANTING_UNIT_PAINT: Record<string, unknown> = {
   'circle-color': '#F36B24',
-  'circle-radius': 6,
+  'circle-radius': 6.5,
   'circle-stroke-width': 2.5,
   'circle-stroke-color': '#FFFFFF'
 };
@@ -224,6 +231,7 @@ interface MapViewProps {
   showCarbon?: boolean;
   selectedBlockId?: string | null;
   selectedUnitId?: string | null;
+  selectedUnitLocation?: { id: string; lat: number; lng: number } | null;
   onPlantingUnitClick?: (unit: PlantingUnitProps) => void;
   initialZoom?: number;
   initialCenter?: [number, number];
@@ -240,6 +248,7 @@ function MapViewComponent({
   showCarbon = false, 
   selectedBlockId = null, 
   selectedUnitId = null,
+  selectedUnitLocation = null,
   onPlantingUnitClick, 
   initialZoom = 12, 
   initialCenter = [73.8567, 18.5204],
@@ -371,6 +380,43 @@ function MapViewComponent({
   }
 
   const [showSearchLocationPopup, setShowSearchLocationPopup] = useState(false);
+  const lastMapClickUnitIdRef = useRef<string | null>(null);
+  const lastCenteredUnitIdRef = useRef<string | null>(null);
+
+  const highlightedPlantingCoords = useMemo(() => {
+    if (
+      selectedUnitLocation &&
+      typeof selectedUnitLocation.lat === 'number' &&
+      typeof selectedUnitLocation.lng === 'number'
+    ) {
+      return { lng: selectedUnitLocation.lng, lat: selectedUnitLocation.lat };
+    }
+    if (selectedPoint && selectedPoint.isPlantingUnit) {
+      return { lng: selectedPoint.lng, lat: selectedPoint.lat };
+    }
+    return null;
+  }, [selectedUnitLocation, selectedPoint]);
+
+  useEffect(() => {
+    if (!selectedUnitLocation) {
+      lastCenteredUnitIdRef.current = null;
+      return;
+    }
+    if (!mapRef.current) return;
+    if (lastMapClickUnitIdRef.current === selectedUnitLocation.id) {
+      lastCenteredUnitIdRef.current = selectedUnitLocation.id;
+      lastMapClickUnitIdRef.current = null;
+      return;
+    }
+    if (lastCenteredUnitIdRef.current === selectedUnitLocation.id) {
+      return;
+    }
+    lastCenteredUnitIdRef.current = selectedUnitLocation.id;
+    mapRef.current.easeTo({
+      center: [selectedUnitLocation.lng, selectedUnitLocation.lat],
+      duration: 450
+    });
+  }, [selectedUnitLocation]);
 
   const isSpatialFilterActive = Boolean(
     plantingConfig?.hasActiveFilter ||
@@ -573,6 +619,7 @@ function MapViewComponent({
         const unitId = unitFeature.properties?.planting_unit_id || unitFeature.id || 'Unknown';
 
         if (onPlantingUnitClick) {
+          lastMapClickUnitIdRef.current = String(unitId);
           onPlantingUnitClick({
             id: unitId,
             unitUuid: typeof unitId === 'string' && /^[0-9a-f-]{36}$/i.test(unitId) ? unitId : undefined,
@@ -946,13 +993,18 @@ function MapViewComponent({
           </Source>
         )}
 
-        {/* Selected Point Highlight */}
-        {selectedPoint && selectedPoint.isPlantingUnit && (
+        {/* Selected Point Highlight (Orange Glow + Crisp Core) */}
+        {highlightedPlantingCoords && (
           <Source id="selected-planting-unit" type="geojson" data={{
             type: "Feature",
-            geometry: { type: "Point", coordinates: [selectedPoint.lng, selectedPoint.lat] },
+            geometry: { type: "Point", coordinates: [highlightedPlantingCoords.lng, highlightedPlantingCoords.lat] },
             properties: {}
           }}>
+            <Layer
+              id="selected-planting-unit-glow-layer"
+              type="circle"
+              paint={SELECTED_PLANTING_UNIT_GLOW_PAINT}
+            />
             <Layer
               id="selected-planting-unit-layer"
               type="circle"
