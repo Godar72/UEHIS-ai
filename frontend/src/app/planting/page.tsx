@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
@@ -22,7 +22,10 @@ interface ScenarioItem {
 
 interface FilteredSummary {
   total_units: number;
+  total_candidate_areas?: number;
   mean_uehi: number | null;
+  risk_distribution?: Record<string, number>;
+  class_distribution?: Record<string, number>;
 }
 
 interface FilteredData {
@@ -30,7 +33,56 @@ interface FilteredData {
   summary: FilteredSummary;
 }
 
+interface SearchLocation {
+  lat: number;
+  lng: number;
+  name: string;
+  type: string;
+  inCoverage?: boolean;
+}
+
+const PLANTING_RADIUS_OPTIONS = [
+  { label: '500 m', areaLabel: '0.79 km²', value: 500 },
+  { label: '1 km', areaLabel: '3.14 km²', value: 1000 },
+  { label: '2 km', areaLabel: '12.57 km²', value: 2000 },
+  { label: '5 km', areaLabel: '78.54 km²', value: 5000 },
+] as const;
+
 const INITIAL_CENTER: [number, number] = [73.8586, 18.5500];
+
+function buildCircleGeometry(lat: number, lng: number, radiusMeters: number): GeoJSON.Polygon {
+  return circle([lng, lat], radiusMeters / 1000, { units: 'kilometers', steps: 64 }).geometry;
+}
+
+function latLonToUtm43n(lat: number, lon: number) {
+  const a = 6378137;
+  const eccSquared = 0.00669438;
+  const k0 = 0.9996;
+  const latRad = (lat * Math.PI) / 180;
+  const lonRad = (lon * Math.PI) / 180;
+  const zoneNumber = Math.floor((lon + 180) / 6) + 1;
+  const centralMeridianRad = (((zoneNumber - 1) * 6 - 180 + 3) * Math.PI) / 180;
+  const N = a / Math.sqrt(1 - eccSquared * Math.sin(latRad) * Math.sin(latRad));
+  const T = Math.tan(latRad) * Math.tan(latRad);
+  const C = (eccSquared / (1 - eccSquared)) * Math.cos(latRad) * Math.cos(latRad);
+  const A = Math.cos(latRad) * (lonRad - centralMeridianRad);
+  const M =
+    a *
+    ((1 - eccSquared / 4 - (3 * eccSquared ** 2) / 64 - (5 * eccSquared ** 3) / 256) * latRad -
+      ((3 * eccSquared) / 8 + (3 * eccSquared ** 2) / 32 + (45 * eccSquared ** 3) / 1024) * Math.sin(2 * latRad) +
+      ((15 * eccSquared ** 2) / 256 + (45 * eccSquared ** 3) / 1024) * Math.sin(4 * latRad) -
+      ((35 * eccSquared ** 3) / 3072) * Math.sin(6 * latRad));
+  const easting =
+    k0 * N * (A + ((1 - T + C) * A ** 3) / 6 + ((5 - 18 * T + T * T + 72 * C - 58 * eccSquared) * A ** 5) / 120) +
+    500000;
+  const northing =
+    k0 *
+    (M +
+      N *
+        Math.tan(latRad) *
+        (A ** 2 / 2 + ((5 - T + 9 * C + 4 * C * C) * A ** 4) / 24 + ((61 - 58 * T + T * T + 600 * C - 330 * eccSquared) * A ** 6) / 720));
+  return { easting, northing, zoneNumber };
+}
 
 function PlantingPageContent() {
   const [authStatus, setAuthStatus] = useState<'loading' | 'authorized' | 'denied'>('loading');
@@ -39,13 +91,21 @@ function PlantingPageContent() {
 
   const [scenarios, setScenarios] = useState<ScenarioItem[]>([]);
   const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null);
-  
   const [selectedUnit, setSelectedUnit] = useState<PlantingUnitProps | null>(null);
 
   const [studyAreaGeometry, setStudyAreaGeometry] = useState<GeoJSON.Geometry | GeoJSON.Feature | GeoJSON.FeatureCollection | null>(null);
   const [filteredData, setFilteredData] = useState<FilteredData | null>(null);
   const [isFiltering, setIsFiltering] = useState(false);
-  const [searchResult, setSearchResult] = useState<{ lat: number; lng: number; name: string; type: string; inCoverage?: boolean } | null>(null);
+  const [filterError, setFilterError] = useState<string | null>(null);
+
+  const [searchResult, setSearchResult] = useState<SearchLocation | null>(null);
+  const [selectedRadius, setSelectedRadius] = useState<number>(2000);
+  const [resultsOpen, setResultsOpen] = useState<boolean>(true);
+  const [searchClearSignal, setSearchClearSignal] = useState<number>(0);
+
+  const filterAbortRef = useRef<AbortController | null>(null);
+  const filterSeqRef = useRef<number>(0);
+  const urlAppliedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -74,12 +134,11 @@ function PlantingPageContent() {
         if (!isMounted) return;
         setAuthStatus('authorized');
 
-        // Only after authorization is confirmed, load scenarios
         const data = await uehisClient.planting.getScenarios();
         const resp = data as { scenarios?: ScenarioItem[] };
-        const filtered = resp?.scenarios ? resp.scenarios.filter((s: ScenarioItem) => 
-          ['100k', '250k', '500k'].includes(s.id)
-        ) : [];
+        const filtered = resp?.scenarios
+          ? resp.scenarios.filter((s: ScenarioItem) => ['100k', '250k', '500k'].includes(s.id))
+          : [];
         if (isMounted) {
           setScenarios(filtered);
           if (filtered.length > 0) {
@@ -99,6 +158,7 @@ function PlantingPageContent() {
 
     return () => {
       isMounted = false;
+      filterAbortRef.current?.abort();
     };
   }, [router]);
 
@@ -107,6 +167,50 @@ function PlantingPageContent() {
     return scenarios.find(s => s.scenario_id === selectedScenarioId) || null;
   }, [scenarios, selectedScenarioId]);
 
+  const runSpatialFilter = useCallback(
+    async (
+      scenarioId: string,
+      geometry: GeoJSON.Geometry | GeoJSON.Feature | GeoJSON.FeatureCollection,
+      onCompleted?: (data: FilteredData) => void
+    ) => {
+      filterAbortRef.current?.abort();
+      const controller = new AbortController();
+      filterAbortRef.current = controller;
+      const seq = ++filterSeqRef.current;
+
+      setStudyAreaGeometry(geometry);
+      setFilteredData(null);
+      setFilterError(null);
+      setIsFiltering(true);
+      setResultsOpen(true);
+
+      try {
+        const data = (await uehisClient.planting.filterUnits(scenarioId, geometry, {
+          signal: controller.signal,
+        })) as FilteredData;
+
+        if (seq === filterSeqRef.current) {
+          setFilteredData(data);
+          onCompleted?.(data);
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        console.error('Failed to filter planting units:', err);
+        if (seq === filterSeqRef.current) {
+          setFilteredData(null);
+          setFilterError('Failed to filter planting units for this extent.');
+        }
+      } finally {
+        if (seq === filterSeqRef.current) {
+          setIsFiltering(false);
+        }
+      }
+    },
+    []
+  );
+
   // Synchronize from URL search parameters (e.g. redirected from /explore candidate block click)
   useEffect(() => {
     const latParam = searchParams.get('lat');
@@ -114,37 +218,45 @@ function PlantingPageContent() {
     const nameParam = searchParams.get('name');
     const radiusParam = searchParams.get('radius');
 
-    if (latParam && lngParam && authStatus === 'authorized') {
-      const lat = parseFloat(latParam);
-      const lng = parseFloat(lngParam);
-      const name = nameParam || 'Searched Extent';
-      const radius = radiusParam ? parseInt(radiusParam, 10) : 2000;
-
-      const loc = { lat, lng, name, type: 'Locality', inCoverage: true };
-      const circleGeom = circle([lng, lat], radius / 1000, { units: 'kilometers' }).geometry;
-
-      queueMicrotask(() => {
-        setSearchResult(loc);
-        setStudyAreaGeometry(circleGeom);
-        if (selectedScenarioId) {
-          setIsFiltering(true);
-          uehisClient.planting.filterUnits(selectedScenarioId, circleGeom)
-            .then(data => setFilteredData(data as FilteredData))
-            .catch(err => {
-              console.error('Failed to filter units from URL params:', err);
-              setFilteredData(null);
-            })
-            .finally(() => setIsFiltering(false));
-        }
-      });
+    if (!latParam || !lngParam || authStatus !== 'authorized' || !selectedScenarioId) {
+      return;
     }
-  }, [searchParams, selectedScenarioId, authStatus]);
+
+    const urlKey = `${latParam}_${lngParam}_${nameParam || ''}_${radiusParam || ''}`;
+    if (urlAppliedKeyRef.current === urlKey) {
+      return;
+    }
+
+    const lat = parseFloat(latParam);
+    const lng = parseFloat(lngParam);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      return;
+    }
+
+    urlAppliedKeyRef.current = urlKey;
+    const parsedRadius = radiusParam ? parseInt(radiusParam, 10) : 2000;
+    const validRadius = PLANTING_RADIUS_OPTIONS.some(r => r.value === parsedRadius) ? parsedRadius : 2000;
+    const loc: SearchLocation = {
+      lat,
+      lng,
+      name: nameParam || 'Searched Extent',
+      type: 'Locality',
+      inCoverage: true,
+    };
+    const circleGeom = buildCircleGeometry(lat, lng, validRadius);
+
+    queueMicrotask(() => {
+      setSelectedRadius(validRadius);
+      setSearchResult(loc);
+      runSpatialFilter(selectedScenarioId, circleGeom);
+    });
+  }, [searchParams, selectedScenarioId, authStatus, runSpatialFilter]);
 
   const handlePlantingUnitClick = useCallback(async (unit: PlantingUnitProps) => {
     setSelectedUnit({
       ...unit,
       loading: true,
-      error: null
+      error: null,
     });
 
     const lookupId = unit.unitUuid || unit.id;
@@ -192,32 +304,28 @@ function PlantingPageContent() {
               opportunityClass: oppClass ?? 'Not available',
               uehi: p.uehi_score !== undefined && p.uehi_score !== null ? Number(p.uehi_score) : null,
               riskLevel: p.risk_level ?? null,
-              waterDistance: p.distance_to_water_m !== undefined && p.distance_to_water_m !== null
-                ? Math.round(Number(p.distance_to_water_m) * 10) / 10 
-                : null,
+              waterDistance:
+                p.distance_to_water_m !== undefined && p.distance_to_water_m !== null
+                  ? Math.round(Number(p.distance_to_water_m) * 10) / 10
+                  : null,
               ownershipStatus: p.ownership_status ?? 'Verification required',
               utilityStatus: p.utility_status ?? 'Verification required',
               permissionStatus: p.planting_permission_status ?? 'Verification required',
-              carbonAssumption: p.scenario_carbon_per_mature_tree ? `${p.scenario_carbon_per_mature_tree} t CO₂e/tree` : (prev.carbonAssumption || '0.5 t CO₂e/tree'),
+              carbonAssumption: p.scenario_carbon_per_mature_tree
+                ? `${p.scenario_carbon_per_mature_tree} t CO₂e/tree`
+                : prev.carbonAssumption || '0.5 t CO₂e/tree',
               loading: false,
-              error: null
+              error: null,
             };
           });
         }
       } catch (err: unknown) {
         console.error('Failed to fetch planting unit detail:', err);
         const errMessage = err instanceof Error ? err.message : 'Authentication required to inspect unit records';
-        setSelectedUnit(prev => {
-          if (!prev) return null;
-          return {
-            ...prev,
-            loading: false,
-            error: errMessage
-          };
-        });
+        setSelectedUnit(prev => (prev ? { ...prev, loading: false, error: errMessage } : null));
       }
     } else {
-      setSelectedUnit(prev => prev ? { ...prev, loading: false } : null);
+      setSelectedUnit(prev => (prev ? { ...prev, loading: false } : null));
     }
   }, []);
 
@@ -225,73 +333,148 @@ function PlantingPageContent() {
     setSelectedUnit(null);
   }, []);
 
+  // Custom drawn polygon analysis (clears any previous locality search circle)
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const handleAnalyzeStudyArea = useCallback(async (geometry: GeoJSON.Geometry | GeoJSON.Feature, _name?: string, _type?: string) => {
-    if (!selectedScenarioId) return;
-    setStudyAreaGeometry(geometry);
-    setIsFiltering(true);
-    try {
-      const data = await uehisClient.planting.filterUnits(selectedScenarioId, geometry);
-      setFilteredData(data as FilteredData);
-    } catch (err) {
-      console.error(err);
-      setFilteredData(null);
-    } finally {
-      setIsFiltering(false);
-    }
-  }, [selectedScenarioId]);
+  const handleAnalyzeStudyArea = useCallback(
+    async (geometry: GeoJSON.Geometry | GeoJSON.Feature, _name?: string, _type?: string) => {
+      if (!selectedScenarioId) return;
+      const rawGeometry =
+        geometry && geometry.type === 'Feature' && geometry.geometry ? geometry.geometry : geometry;
+      setSelectedUnit(null);
+      setSearchResult(null);
+      await runSpatialFilter(selectedScenarioId, rawGeometry);
+    },
+    [selectedScenarioId, runSpatialFilter]
+  );
 
-  const handleLocationSelect = useCallback(async (location: { lat: number; lng: number; name: string; type: string; inCoverage?: boolean }) => {
-    setSelectedUnit(null);
-    setSearchResult(location);
+  // Locality search selection -> applies circular buffer using selectedRadius
+  const handleLocationSelect = useCallback(
+    async (location: SearchLocation) => {
+      setSelectedUnit(null);
+      setSearchResult(location);
 
-    if (selectedScenarioId) {
-      const radiusMeters = 2000;
-      const circleGeom = circle([location.lng, location.lat], radiusMeters / 1000, { units: 'kilometers' }).geometry;
-      setStudyAreaGeometry(circleGeom);
-      setIsFiltering(true);
-      try {
-        const data = await uehisClient.planting.filterUnits(selectedScenarioId, circleGeom);
-        setFilteredData(data as FilteredData);
+      if (!selectedScenarioId) return;
+      const circleGeom = buildCircleGeometry(location.lat, location.lng, selectedRadius);
+      await runSpatialFilter(selectedScenarioId, circleGeom, () => {
         recordActivity({
           activity_type: 'analyzed_study_area',
           category: 'planting',
           action_type: 'analyzed',
           title: `Filtered Planting Units at ${location.name}`,
-          description: `Identified candidate units within ${radiusMeters}m radius for scenario ${selectedScenarioId}.`,
+          description: `Identified candidate units within ${selectedRadius}m radius for scenario ${selectedScenarioId}.`,
           entity_type: 'study_area',
           entity_id: location.name,
           metadata: {
             scenario_id: selectedScenarioId,
             lat: location.lat,
             lng: location.lng,
-            radius: radiusMeters,
+            radius: selectedRadius,
           },
         });
-      } catch (err) {
-        console.error('Failed to filter planting units for selected location:', err);
-        setFilteredData(null);
-      } finally {
-        setIsFiltering(false);
+      });
+    },
+    [selectedScenarioId, selectedRadius, runSpatialFilter]
+  );
+
+  // Dynamic radius switch -> preserves locality and recalculates circular buffer
+  const handleRadiusChange = useCallback(
+    async (newRadius: number) => {
+      setSelectedRadius(newRadius);
+      if (!searchResult || !selectedScenarioId) {
+        return;
       }
-    }
-  }, [selectedScenarioId]);
+
+      setSelectedUnit(null);
+      const circleGeom = buildCircleGeometry(searchResult.lat, searchResult.lng, newRadius);
+      await runSpatialFilter(selectedScenarioId, circleGeom);
+    },
+    [searchResult, selectedScenarioId, runSpatialFilter]
+  );
+
+  // Scenario scale switch -> preserves active locality/radius or custom polygon
+  const handleScenarioChange = useCallback(
+    async (newScenarioId: string) => {
+      setSelectedScenarioId(newScenarioId);
+      setSelectedUnit(null);
+
+      if (studyAreaGeometry && newScenarioId) {
+        await runSpatialFilter(newScenarioId, studyAreaGeometry);
+      } else {
+        setFilteredData(null);
+      }
+    },
+    [studyAreaGeometry, runSpatialFilter]
+  );
 
   const handleClearArea = useCallback(() => {
+    filterAbortRef.current?.abort();
+    filterSeqRef.current += 1;
     setStudyAreaGeometry(null);
     setFilteredData(null);
+    setFilterError(null);
+    setIsFiltering(false);
     setSearchResult(null);
+    setSelectedUnit(null);
+    setSearchClearSignal(prev => prev + 1);
   }, []);
 
   const handleBlockClick = useCallback(() => {}, []);
 
-  const plantingConfig = useMemo(() => ({
-    showAreas: true,
-    showUnits: true,
-    scenarioId: selectedScenarioId,
-    scenarioName: selectedScenarioData ? selectedScenarioData.name : 'Unknown',
-    filteredGeoJson: filteredData ? filteredData.geojson : null
-  }), [selectedScenarioId, selectedScenarioData, filteredData]);
+  const handleSelectUnitFromList = useCallback(
+    (feature: GeoJSON.Feature) => {
+      if (!feature.geometry || feature.geometry.type !== 'Point') return;
+      const [lng, lat] = feature.geometry.coordinates;
+      const p = (feature.properties || {}) as Record<string, unknown>;
+      const utm = latLonToUtm43n(lat, lng);
+      const bx = Math.floor(utm.easting / 250) * 250;
+      const by = Math.floor(utm.northing / 250) * 250;
+      const unitId = String(p.planting_unit_id || feature.id || 'Unknown');
+
+      handlePlantingUnitClick({
+        id: unitId,
+        unitUuid: /^[0-9a-f-]{36}$/i.test(unitId) ? unitId : undefined,
+        parentBlockId: `PN_${bx}_${by}`,
+        lat,
+        lng,
+        easting: utm.easting,
+        northing: utm.northing,
+        zone: utm.zoneNumber,
+        scenario: selectedScenarioData ? selectedScenarioData.name : 'Unknown',
+        opportunityClass: String(p.candidate_class || 'Unknown'),
+        uehi: p.uehi_score !== undefined && p.uehi_score !== null ? Number(p.uehi_score) : null,
+        riskLevel: p.risk_level ? String(p.risk_level) : null,
+        waterDistance: null,
+        ownershipStatus: String(p.ownership_status || 'Verification required'),
+        utilityStatus: String(p.utility_status || 'Verification required'),
+        permissionStatus: String(p.permission_status || 'Verification required'),
+        carbonAssumption: '0.5 t CO₂e/tree',
+      });
+    },
+    [handlePlantingUnitClick, selectedScenarioData]
+  );
+
+  const plantingConfig = useMemo(
+    () => ({
+      showAreas: false,
+      showUnits: true,
+      scenarioId: selectedScenarioId,
+      scenarioName: selectedScenarioData ? selectedScenarioData.name : 'Unknown',
+      filteredGeoJson: filteredData ? filteredData.geojson : null,
+      hasActiveFilter: Boolean(studyAreaGeometry || isFiltering),
+      isFiltering,
+    }),
+    [selectedScenarioId, selectedScenarioData, filteredData, studyAreaGeometry, isFiltering]
+  );
+
+  const activeRadiusOption = useMemo(
+    () => PLANTING_RADIUS_OPTIONS.find(r => r.value === selectedRadius) || PLANTING_RADIUS_OPTIONS[2],
+    [selectedRadius]
+  );
+
+  const previewFeatures = useMemo(() => {
+    const features = filteredData?.geojson?.features || [];
+    return features.slice(0, 60);
+  }, [filteredData]);
 
   if (authStatus === 'loading') {
     return (
@@ -353,41 +536,52 @@ function PlantingPageContent() {
         </div>
 
         <div className={styles.controlsArea}>
-          {/* Location Search Bar in Planting Header */}
-          <div style={{ minWidth: '240px', maxWidth: '320px', flex: '1 1 240px' }}>
-            <Search
-              placeholder="Search locality in Pune to filter units..."
-              onLocationSelect={handleLocationSelect}
-            />
+          {/* Location Search + Dynamic Radius Selector */}
+          <div className={styles.searchRadiusGroup}>
+            <div className={styles.searchBoxWrap}>
+              <Search
+                placeholder="Search locality in Pune to filter units..."
+                onLocationSelect={handleLocationSelect}
+                clearSignal={searchClearSignal}
+              />
+            </div>
+
+            <div className={styles.radiusSelector} data-testid="planting-radius-selector" role="group" aria-label="Search radius">
+              <span className={styles.selectLabel}>Radius</span>
+              <div className={styles.radiusButtons}>
+                {PLANTING_RADIUS_OPTIONS.map(opt => {
+                  const isActive = selectedRadius === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`radius-option-${opt.value}`}
+                      data-radius={opt.value}
+                      aria-pressed={isActive}
+                      onClick={() => handleRadiusChange(opt.value)}
+                      className={`${styles.radiusBtn} ${isActive ? styles.radiusBtnActive : ''}`}
+                      title={`${opt.label} (${opt.areaLabel})`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className={styles.radiusArea}>{opt.areaLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className={styles.scenarioSelector}>
-            <label className={styles.selectLabel}>Scenario Scale</label>
-            <select 
+            <label className={styles.selectLabel} htmlFor="scenario-scale-select">Scenario Scale</label>
+            <select
+              id="scenario-scale-select"
+              data-testid="scenario-scale-select"
               className={styles.select}
-              value={selectedScenarioId || ''} 
-              onChange={e => {
-                const newScenarioId = e.target.value;
-                setSelectedScenarioId(newScenarioId);
-                setSelectedUnit(null);
-                // If a spatial filter is active, re-apply it for the new scenario
-                // rather than reverting to the unfiltered city-wide layer.
-                if (studyAreaGeometry && newScenarioId) {
-                  setIsFiltering(true);
-                  uehisClient.planting.filterUnits(newScenarioId, studyAreaGeometry)
-                    .then(data => setFilteredData(data as FilteredData))
-                    .catch(err => {
-                      console.error('Failed to re-filter on scenario change:', err);
-                      setFilteredData(null);
-                    })
-                    .finally(() => setIsFiltering(false));
-                } else {
-                  setFilteredData(null);
-                }
-              }}
+              value={selectedScenarioId || ''}
+              onChange={e => handleScenarioChange(e.target.value)}
             >
               {scenarios.map(s => {
-                const label = s.total_selected 
+                const label = s.total_selected
                   ? `${s.name} (${s.total_selected.toLocaleString()} units)`
                   : s.name;
                 return (
@@ -397,8 +591,8 @@ function PlantingPageContent() {
             </select>
           </div>
 
-          {selectedScenarioData && !filteredData && (
-            <motion.div 
+          {selectedScenarioData && !studyAreaGeometry && !isFiltering && (
+            <motion.div
               className={styles.metrics}
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
@@ -419,8 +613,8 @@ function PlantingPageContent() {
             </motion.div>
           )}
 
-          {filteredData && (
-            <motion.div 
+          {(studyAreaGeometry || isFiltering) && (
+            <motion.div
               className={styles.metrics}
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
@@ -428,22 +622,29 @@ function PlantingPageContent() {
             >
               <div className={styles.metric}>
                 <span className={styles.metricLabel}>Units in Envelope</span>
-                <span className={styles.metricVal}>
-                  {isFiltering ? '...' : filteredData.summary.total_units.toLocaleString()}
+                <span className={styles.metricVal} data-testid="filtered-unit-count">
+                  {isFiltering ? '...' : (filteredData?.summary.total_units ?? 0).toLocaleString()}
                 </span>
               </div>
               <div className={styles.metric}>
                 <span className={styles.metricLabel}>Mean UEHI</span>
                 <span className={styles.metricVal}>
-                  {isFiltering ? '...' : (filteredData.summary.mean_uehi !== null ? filteredData.summary.mean_uehi.toFixed(2) : 'N/A')}
+                  {isFiltering
+                    ? '...'
+                    : filteredData?.summary.mean_uehi !== null && filteredData?.summary.mean_uehi !== undefined
+                      ? filteredData.summary.mean_uehi.toFixed(2)
+                      : 'N/A'}
                 </span>
               </div>
               <div className={styles.metric}>
                 <span className={styles.metricLabel}>Est. Carbon</span>
                 <span className={styles.metricVal}>
-                  {isFiltering ? '...' : (filteredData.summary.total_units * 0.5).toLocaleString()} t CO₂e</span>
+                  {isFiltering ? '...' : `${((filteredData?.summary.total_units ?? 0) * 0.5).toLocaleString()} t CO₂e`}
+                </span>
               </div>
-              <button 
+              <button
+                type="button"
+                data-testid="clear-spatial-filter-btn"
                 onClick={handleClearArea}
                 className={styles.clearAreaBtn}
               >
@@ -455,8 +656,142 @@ function PlantingPageContent() {
       </header>
 
       <div className={styles.mapLayout}>
+        {/* Collapsible Spatial Results Drawer */}
+        {studyAreaGeometry && resultsOpen && (
+          <aside className={styles.resultsPanel} data-testid="planting-results-panel">
+            <div className={styles.resultsHeader}>
+              <div className={styles.resultsTitleBlock}>
+                <span className={styles.resultsKicker}>
+                  {searchResult ? `${activeRadiusOption.label} (${activeRadiusOption.areaLabel}) Buffer` : 'Custom Polygon Filter'}
+                </span>
+                <span className={styles.resultsTitle}>
+                  {searchResult ? searchResult.name : 'Drawn Study Area'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="results-collapse-btn"
+                onClick={() => setResultsOpen(false)}
+                className={styles.resultsCloseBtn}
+                aria-label="Hide results panel"
+              >
+                Hide
+              </button>
+            </div>
+
+            <div className={styles.resultsBody}>
+              {isFiltering ? (
+                <div className={styles.resultsNotice}>
+                  Filtering scenario units strictly inside the active boundary...
+                </div>
+              ) : filterError ? (
+                <div className={styles.resultsNotice} style={{ color: 'var(--risk-critical)' }}>
+                  {filterError}
+                </div>
+              ) : filteredData ? (
+                <>
+                  <div className={styles.resultsStatsGrid}>
+                    <div className={styles.resultsStatBox}>
+                      <span className={styles.metricLabel}>Units</span>
+                      <span className={styles.metricVal}>{filteredData.summary.total_units.toLocaleString()}</span>
+                    </div>
+                    <div className={styles.resultsStatBox}>
+                      <span className={styles.metricLabel}>Mean UEHI</span>
+                      <span className={styles.metricVal}>
+                        {filteredData.summary.mean_uehi !== null ? filteredData.summary.mean_uehi.toFixed(2) : 'N/A'}
+                      </span>
+                    </div>
+                    <div className={styles.resultsStatBox}>
+                      <span className={styles.metricLabel}>Carbon</span>
+                      <span className={styles.metricVal}>{(filteredData.summary.total_units * 0.5).toLocaleString()}t</span>
+                    </div>
+                  </div>
+
+                  {filteredData.summary.class_distribution && Object.keys(filteredData.summary.class_distribution).length > 0 && (
+                    <div>
+                      <div className={styles.resultsSectionTitle}>
+                        Candidate Parcel Classes
+                        {typeof filteredData.summary.total_candidate_areas === 'number'
+                          ? ` (${filteredData.summary.total_candidate_areas} parcels)`
+                          : ''}
+                      </div>
+                      <div className={styles.distList}>
+                        {Object.entries(filteredData.summary.class_distribution).map(([cls, count]) => (
+                          <div key={cls} className={styles.distRow}>
+                            <span>{cls}</span>
+                            <span className={styles.distCount}>{count.toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredData.summary.risk_distribution && Object.keys(filteredData.summary.risk_distribution).length > 0 && (
+                    <div>
+                      <div className={styles.resultsSectionTitle}>Block Risk Breakdown</div>
+                      <div className={styles.distList}>
+                        {Object.entries(filteredData.summary.risk_distribution).map(([risk, count]) => (
+                          <div key={risk} className={styles.distRow}>
+                            <span>{risk}</span>
+                            <span className={styles.distCount}>{count.toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className={styles.resultsSectionTitle}>
+                      Filtered Planting Units ({previewFeatures.length}
+                      {filteredData.summary.total_units > previewFeatures.length ? ` of ${filteredData.summary.total_units.toLocaleString()}` : ''})
+                    </div>
+                    {previewFeatures.length === 0 ? (
+                      <div className={styles.resultsNotice}>
+                        No planting opportunity units found inside this boundary for the selected scenario.
+                      </div>
+                    ) : (
+                      <div className={styles.unitList}>
+                        {previewFeatures.map((feat, idx) => {
+                          const props = (feat.properties || {}) as Record<string, unknown>;
+                          const uid = String(props.planting_unit_id || idx);
+                          const isSel = selectedUnit?.id === uid || selectedUnit?.unitUuid === uid;
+                          const uehiVal = props.uehi_score !== null && props.uehi_score !== undefined
+                            ? Number(props.uehi_score).toFixed(1)
+                            : 'N/A';
+                          return (
+                            <button
+                              key={uid}
+                              type="button"
+                              onClick={() => handleSelectUnitFromList(feat)}
+                              className={`${styles.unitListItem} ${isSel ? styles.unitListItemActive : ''}`}
+                            >
+                              <span>{uid.slice(0, 8)}… · {String(props.candidate_class || 'Open space')}</span>
+                              <span>UEHI {uehiVal}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </aside>
+        )}
+
         <div className={styles.mapWrapper}>
-          <MapView 
+          {studyAreaGeometry && !resultsOpen && (
+            <button
+              type="button"
+              data-testid="results-expand-btn"
+              onClick={() => setResultsOpen(true)}
+              className={styles.resultsToggleBtn}
+            >
+              Results ({isFiltering ? '...' : (filteredData?.summary.total_units ?? 0).toLocaleString()})
+            </button>
+          )}
+
+          <MapView
             onBlockClick={handleBlockClick}
             onPlantingUnitClick={handlePlantingUnitClick}
             studyAreaGeometry={studyAreaGeometry}
@@ -469,8 +804,8 @@ function PlantingPageContent() {
             initialCenter={searchResult ? [searchResult.lng, searchResult.lat] : INITIAL_CENTER}
           />
         </div>
-        
-        <PlantingDetail 
+
+        <PlantingDetail
           unit={selectedUnit}
           onClose={handleCloseDetail}
         />
@@ -481,11 +816,13 @@ function PlantingPageContent() {
 
 export default function PlantingPage() {
   return (
-    <Suspense fallback={
-      <div style={{ padding: '32px', fontFamily: 'var(--font-jetbrains-mono)', color: 'var(--primary)' }}>
-        Authenticating and loading planting intervention model...
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div style={{ padding: '32px', fontFamily: 'var(--font-jetbrains-mono)', color: 'var(--primary)' }}>
+          Authenticating and loading planting intervention model...
+        </div>
+      }
+    >
       <PlantingPageContent />
     </Suspense>
   );

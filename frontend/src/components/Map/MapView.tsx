@@ -16,8 +16,8 @@ if (typeof window !== 'undefined') {
 // Module-level stable constants to eliminate React re-render prop churn in react-map-gl
 const UEHI_TILES = ['/tiles/uehi/{z}/{x}/{y}.pbf'];
 const CARBON_TILES = ['/tiles/carbon/{z}/{x}/{y}.pbf'];
-const PLANTING_AREAS_TILES = ['/tiles/planting-areas/{z}/{x}/{y}.pbf'];
-const INTERACTIVE_LAYER_IDS = ['uehi-layer', 'carbon-layer', 'planting-units-layer', 'planting-units-vt-layer', 'planting-areas-layer'];
+const DEFAULT_INTERACTIVE_LAYER_IDS = ['uehi-layer', 'carbon-layer', 'planting-units-layer', 'planting-units-vt-layer'];
+const PLANTING_INTERACTIVE_LAYER_IDS = ['planting-units-layer', 'planting-units-vt-layer'];
 
 const MODEL_COVERAGE_LINE_PAINT: Record<string, unknown> = {
   'line-color': '#FFFFFF',
@@ -46,42 +46,43 @@ const MODEL_COVERAGE_LABEL_PAINT: Record<string, unknown> = {
 // Dynamic vector tile paint properties are memoized inside MapViewComponent 
 // to dynamically match selectedBlockId and layer visibility flags.
 
-const PLANTING_AREAS_FILL_PAINT: Record<string, unknown> = {
-  'fill-color': '#3D7650',
-  'fill-opacity': 0.16
-};
-
-const PLANTING_AREAS_OUTLINE_PAINT: Record<string, unknown> = {
-  'line-color': '#3D7650',
-  'line-width': 1.5,
-  'line-opacity': 0.85
-};
-
 const PLANTING_UNITS_CIRCLE_PAINT: Record<string, unknown> = {
-  'circle-color': '#3D7650',
+  'circle-color': '#C6E2CB',
   'circle-radius': [
     'interpolate', ['linear'], ['zoom'],
     14, 2,
-    16, 4
+    16, 3.8,
+    18, 5
   ],
-  'circle-stroke-width': 1,
-  'circle-stroke-color': '#ffffff'
+  'circle-stroke-width': [
+    'interpolate', ['linear'], ['zoom'],
+    14, 0.75,
+    16, 1
+  ],
+  'circle-stroke-color': '#FFFFFF'
 };
 
 const FILTERED_PLANTING_UNITS_CIRCLE_PAINT: Record<string, unknown> = {
-  'circle-color': '#3D7650',
+  'circle-color': '#C6E2CB',
   'circle-radius': [
     'interpolate', ['linear'], ['zoom'],
-    10, 2,
-    16, 4
+    10, 1.8,
+    13, 2.4,
+    16, 3.8,
+    18, 5
   ],
-  'circle-stroke-width': 1,
-  'circle-stroke-color': '#ffffff'
+  'circle-stroke-width': [
+    'interpolate', ['linear'], ['zoom'],
+    10, 0.5,
+    14, 0.75,
+    16, 1
+  ],
+  'circle-stroke-color': '#FFFFFF'
 };
 
 const STUDY_AREA_FILL_PAINT: Record<string, unknown> = {
   'fill-color': '#F36B24',
-  'fill-opacity': 0.1
+  'fill-opacity': 0.08
 };
 
 const STUDY_AREA_OUTLINE_PAINT: Record<string, unknown> = {
@@ -102,7 +103,7 @@ const PREVIEW_CIRCLE_OUTLINE_PAINT: Record<string, unknown> = {
 
 const DRAW_FILL_PAINT: Record<string, unknown> = {
   'fill-color': '#F36B24',
-  'fill-opacity': 0.3
+  'fill-opacity': 0.1
 };
 
 const DRAW_LINE_PAINT: Record<string, unknown> = {
@@ -112,11 +113,54 @@ const DRAW_LINE_PAINT: Record<string, unknown> = {
 };
 
 const SELECTED_PLANTING_UNIT_PAINT: Record<string, unknown> = {
-  'circle-color': '#3D7650',
+  'circle-color': '#F36B24',
   'circle-radius': 6,
-  'circle-stroke-width': 3,
-  'circle-stroke-color': '#FDE68A'
+  'circle-stroke-width': 2.5,
+  'circle-stroke-color': '#FFFFFF'
 };
+
+function extractCoordPairs(coords: unknown, acc: [number, number][]): void {
+  if (!Array.isArray(coords)) return;
+  if (coords.length >= 2 && typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+    acc.push([coords[0], coords[1]]);
+    return;
+  }
+  for (const item of coords) {
+    extractCoordPairs(item, acc);
+  }
+}
+
+function getGeometryBounds(
+  input: GeoJSON.Geometry | GeoJSON.Feature | GeoJSON.FeatureCollection | null | undefined
+): [[number, number], [number, number]] | null {
+  if (!input) return null;
+  const pts: [number, number][] = [];
+  if (input.type === 'FeatureCollection') {
+    for (const f of input.features || []) {
+      if (f.geometry && 'coordinates' in f.geometry) {
+        extractCoordPairs(f.geometry.coordinates, pts);
+      }
+    }
+  } else if (input.type === 'Feature') {
+    if (input.geometry && 'coordinates' in input.geometry) {
+      extractCoordPairs(input.geometry.coordinates, pts);
+    }
+  } else if ('coordinates' in input) {
+    extractCoordPairs(input.coordinates, pts);
+  }
+  if (pts.length === 0) return null;
+  let minLng = Infinity;
+  let minLat = Infinity;
+  let maxLng = -Infinity;
+  let maxLat = -Infinity;
+  for (const [lng, lat] of pts) {
+    if (lng < minLng) minLng = lng;
+    if (lat < minLat) minLat = lat;
+    if (lng > maxLng) maxLng = lng;
+    if (lat > maxLat) maxLat = lat;
+  }
+  return [[minLng, minLat], [maxLng, maxLat]];
+}
 
 function latLonToUTM(lat: number, lon: number) {
   const a = 6378137;
@@ -173,6 +217,8 @@ interface MapViewProps {
     scenarioId: string | null;
     scenarioName?: string;
     filteredGeoJson?: GeoJSON.FeatureCollection | null;
+    hasActiveFilter?: boolean;
+    isFiltering?: boolean;
   };
   showUehi?: boolean;
   showCarbon?: boolean;
@@ -326,9 +372,33 @@ function MapViewComponent({
 
   const [showSearchLocationPopup, setShowSearchLocationPopup] = useState(false);
 
+  const isSpatialFilterActive = Boolean(
+    plantingConfig?.hasActiveFilter ||
+    plantingConfig?.isFiltering ||
+    plantingConfig?.filteredGeoJson
+  );
+
+  const interactiveLayerIds = useMemo(
+    () => (plantingConfig ? PLANTING_INTERACTIVE_LAYER_IDS : DEFAULT_INTERACTIVE_LAYER_IDS),
+    [plantingConfig]
+  );
+
+  useEffect(() => {
+    if (studyAreaGeometry && mapRef.current) {
+      const bounds = getGeometryBounds(studyAreaGeometry);
+      if (bounds) {
+        mapRef.current.fitBounds(bounds, {
+          padding: 64,
+          duration: 900,
+          maxZoom: 16
+        });
+      }
+    }
+  }, [studyAreaGeometry]);
+
   useEffect(() => {
     if (searchResult) {
-      if (mapRef.current) {
+      if (!studyAreaGeometry && mapRef.current) {
         mapRef.current.flyTo({
           center: [searchResult.lng, searchResult.lat],
           zoom: 14,
@@ -337,7 +407,7 @@ function MapViewComponent({
       }
       setShowSearchLocationPopup(false);
     }
-  }, [searchResult]);
+  }, [searchResult, studyAreaGeometry]);
 
   const handleMapError = useCallback((e: ErrorEvent) => {
     const err = e.error as (Error & { url?: string; status?: number }) | undefined;
@@ -355,6 +425,13 @@ function MapViewComponent({
     if (typeof window !== 'undefined') {
       (window as unknown as { testMap?: maplibregl.Map }).testMap = evt.target;
     }
+    if (studyAreaGeometry && evt.target) {
+      const bounds = getGeometryBounds(studyAreaGeometry);
+      if (bounds) {
+        evt.target.fitBounds(bounds, { padding: 64, duration: 800, maxZoom: 16 });
+        return;
+      }
+    }
     if (searchResult && evt.target) {
       evt.target.flyTo({
         center: [searchResult.lng, searchResult.lat],
@@ -362,7 +439,7 @@ function MapViewComponent({
         duration: 800
       });
     }
-  }, [searchResult]);
+  }, [searchResult, studyAreaGeometry]);
 
   // Discrete threshold-based camera event handler: ONLY dispatches React state when crossing thresholds
   const handleMove = useCallback((evt: ViewStateChangeEvent) => {
@@ -457,12 +534,12 @@ function MapViewComponent({
       feature = event.features?.[0];
     }
 
-    if (!feature && map && event.point) {
+    if (!feature && map && event.point && !plantingConfig) {
       const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
         [event.point.x - 6, event.point.y - 6],
         [event.point.x + 6, event.point.y + 6]
       ];
-      const directOthers = map.queryRenderedFeatures(bbox, { layers: ['planting-areas-layer', 'uehi-layer', 'carbon-layer'] });
+      const directOthers = map.queryRenderedFeatures(bbox, { layers: ['uehi-layer', 'carbon-layer'] });
       if (directOthers && directOthers.length > 0) {
         feature = directOthers[0];
       }
@@ -534,41 +611,6 @@ function MapViewComponent({
       if (feature.layer.id === 'carbon-layer' && feature.properties.block_id) {
         onBlockClick(feature.properties.block_id);
         setSelectedPoint(null);
-        return;
-      }
-      
-      if (feature.layer.id === 'planting-areas-layer') {
-        const props = feature.properties;
-        const rawCategory = props.candidate_category || props.candidate_class || 'Unknown';
-        let displayCategory = rawCategory;
-        if (rawCategory.includes('public_like')) displayCategory = 'Public-like open space';
-        else if (rawCategory.includes('context_dependent')) displayCategory = 'Context-dependent';
-        else if (rawCategory.includes('other_open_space')) displayCategory = 'Other open space';
-
-        const popupContent = (
-          <div style={{ padding: '8px', color: '#111827', fontFamily: 'var(--font-family-sans)' }}>
-            <h4 style={{ margin: '0 0 8px 0', fontSize: '14px' }}>Planting opportunity area — not a confirmed planting site</h4>
-            <div style={{ fontSize: '12px' }}>
-              <div style={{ marginBottom: '4px' }}>
-                <span style={{ color: '#4B5563' }}>Category: </span>
-                <span style={{ fontWeight: 600 }} title={rawCategory}>{displayCategory}</span>
-              </div>
-              <div style={{ marginBottom: '4px' }}>
-                <span style={{ color: '#4B5563' }}>Ownership: </span>
-                <span style={{ fontWeight: 600 }}>{props.ownership_status || 'Unknown'}</span>
-              </div>
-              <div style={{ marginBottom: '4px' }}>
-                <span style={{ color: '#4B5563' }}>Utilities: </span>
-                <span style={{ fontWeight: 600 }}>{props.utility_status || 'Unknown'}</span>
-              </div>
-              <div style={{ marginBottom: '4px' }}>
-                <span style={{ color: '#4B5563' }}>Permission: </span>
-                <span style={{ fontWeight: 600 }}>{props.permission_status || 'Unknown'}</span>
-              </div>
-            </div>
-          </div>
-        );
-        setSelectedPoint({ lng: event.lngLat.lng, lat: event.lngLat.lat, popupContent });
         return;
       }
     }
@@ -670,6 +712,7 @@ function MapViewComponent({
         {!pendingPolygon && (
           <button 
             type="button"
+            data-testid="draw-polygon-btn"
             onClick={() => { setDrawMode(!drawMode); setDrawVertices([]); setSelectedPoint(null); }}
             className={`${styles.drawBtn} ${drawMode ? styles.drawBtnActive : ''}`}
           >
@@ -679,6 +722,7 @@ function MapViewComponent({
         {drawMode && drawVertices.length >= 3 && (
           <button 
             type="button"
+            data-testid="complete-polygon-btn"
             onClick={handleFinishDraw}
             className={styles.completeBtn}
           >
@@ -694,6 +738,7 @@ function MapViewComponent({
           </div>
           <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
             <button 
+              data-testid="analyze-polygon-btn"
               onClick={handleAnalyzePendingPolygon}
               style={{ padding: '6px 12px', borderRadius: '4px', border: 'none', backgroundColor: '#F36B24', color: 'white', fontWeight: 'bold', cursor: 'pointer' }}
             >
@@ -709,7 +754,16 @@ function MapViewComponent({
         </div>
       )}
 
-      {plantingConfig?.showUnits && isZoomedOut && (
+      {plantingConfig?.isFiltering && (
+        <div
+          data-testid="planting-filtering-indicator"
+          style={{ position: 'absolute', top: 56, left: '50%', transform: 'translateX(-50%)', zIndex: 12, backgroundColor: '#172B5C', color: '#FFFFFF', padding: '6px 14px', border: '1px solid #294577', fontSize: '11px', fontFamily: 'var(--font-jetbrains-mono), monospace', fontWeight: 600, letterSpacing: '0.04em' }}
+        >
+          Filtering planting opportunities...
+        </div>
+      )}
+
+      {plantingConfig?.showUnits && !isSpatialFilterActive && isZoomedOut && (
         <div style={{ position: 'absolute', bottom: 30, left: '50%', transform: 'translateX(-50%)', zIndex: 10, backgroundColor: 'rgba(255, 255, 255, 0.9)', padding: '8px 16px', borderRadius: '20px', boxShadow: '0 2px 8px rgba(0,0,0,0.15)', fontSize: '13px', fontWeight: 'bold', color: '#333' }}>
           Zoom in to view planting opportunities.
         </div>
@@ -734,7 +788,7 @@ function MapViewComponent({
         styleDiffing={false}
         mapStyle={currentStyle}
         style={mapContainerStyle}
-        interactiveLayerIds={INTERACTIVE_LAYER_IDS}
+        interactiveLayerIds={interactiveLayerIds}
         onClick={onClick}
         onError={handleMapError}
       >
@@ -753,29 +807,31 @@ function MapViewComponent({
           />
         </Source>
 
-        {/* UEHI Layer — Always mounted so block clicking works; opacity is 0 when showUehi is false except for selected block */}
-        <Source
-          id="uehi"
-          type="vector"
-          tiles={UEHI_TILES}
-          minzoom={10}
-          maxzoom={16}
-        >
-          <Layer
-            id="uehi-layer"
-            type="fill"
-            source="uehi"
-            source-layer="uehi"
-            paint={uehiFillPaint}
-          />
-          <Layer
-            id="uehi-selected-layer"
-            type="line"
-            source="uehi"
-            source-layer="uehi"
-            paint={uehiSelectedLinePaint}
-          />
-        </Source>
+        {/* UEHI Layer — Only mounted when UEHI visualization or block selection is active */}
+        {(!plantingConfig || showUehi || Boolean(selectedBlockId)) && (
+          <Source
+            id="uehi"
+            type="vector"
+            tiles={UEHI_TILES}
+            minzoom={10}
+            maxzoom={16}
+          >
+            <Layer
+              id="uehi-layer"
+              type="fill"
+              source="uehi"
+              source-layer="uehi"
+              paint={uehiFillPaint}
+            />
+            <Layer
+              id="uehi-selected-layer"
+              type="line"
+              source="uehi"
+              source-layer="uehi"
+              paint={uehiSelectedLinePaint}
+            />
+          </Source>
+        )}
 
         {/* Carbon Layer */}
         {showCarbon && (
@@ -803,40 +859,12 @@ function MapViewComponent({
           </Source>
         )}
 
-        {/* Planting Candidate Areas Layer — city-wide vector tiles.
-             Only rendered when NO spatial filter is active (no filteredGeoJson).
-             When filteredGeoJson is present, this layer is unmounted so city-wide
-             polygons cannot leak outside the active spatial selection. */}
-        {plantingConfig?.showAreas && !plantingConfig.filteredGeoJson && (
-          <Source
-            id="planting-areas"
-            type="vector"
-            tiles={PLANTING_AREAS_TILES}
-            minzoom={10}
-            maxzoom={16}
-          >
-            <Layer
-              id="planting-areas-layer"
-              type="fill"
-              source="planting-areas"
-              source-layer="planting_candidate_areas"
-              paint={PLANTING_AREAS_FILL_PAINT}
-            />
-            <Layer
-              id="planting-areas-outline-layer"
-              type="line"
-              source="planting-areas"
-              source-layer="planting_candidate_areas"
-              paint={PLANTING_AREAS_OUTLINE_PAINT}
-            />
-          </Source>
-        )}
-
         {/* Scenario Planting Units (Vector Tiles) — city-wide, unfiltered.
              Uses a DIFFERENT layer id ('planting-units-vt-layer') from the
              filtered GeoJSON layer ('planting-units-layer') to prevent ID collision.
-             Only rendered when NO spatial filter (filteredGeoJson) is active. */}
-        {plantingConfig?.showUnits && plantingUnitsTiles && !plantingConfig.filteredGeoJson && (
+             Strictly unmounted whenever ANY spatial filter is active or loading
+             so unfiltered city-wide units never leak onto the map. */}
+        {plantingConfig?.showUnits && plantingUnitsTiles && !isSpatialFilterActive && (
           <Source
             id="planting-units"
             key="planting-units"
@@ -855,20 +883,6 @@ function MapViewComponent({
           </Source>
         )}
 
-        {/* Filtered Planting Units (GeoJSON) — spatially filtered results.
-             Only rendered when filteredGeoJson is active. Replaces the city-wide
-             vector-tile source above. Rendered AFTER the study-area fill so
-             filtered points appear on top of the orange polygon overlay. */}
-        {plantingConfig?.showUnits && plantingConfig.filteredGeoJson && (
-          <Source id="filtered-planting-units" type="geojson" data={plantingConfig.filteredGeoJson}>
-            <Layer
-              id="planting-units-layer"
-              type="circle"
-              paint={FILTERED_PLANTING_UNITS_CIRCLE_PAINT}
-            />
-          </Source>
-        )}
-
         {/* Study Area Final Polygon */}
         {(studyAreaGeometry || pendingPolygon) && !drawMode && (
           <Source id="study-area" type="geojson" data={(studyAreaGeometry || pendingPolygon) as GeoJSON.Geometry | GeoJSON.Feature | GeoJSON.FeatureCollection}>
@@ -881,6 +895,19 @@ function MapViewComponent({
               id="study-area-outline"
               type="line"
               paint={STUDY_AREA_OUTLINE_PAINT}
+            />
+          </Source>
+        )}
+
+        {/* Filtered Planting Units (GeoJSON) — spatially filtered results.
+             Rendered AFTER the study-area fill so filtered points appear crisp
+             and unobstructed on top of the orange boundary overlay. */}
+        {plantingConfig?.showUnits && !plantingConfig?.isFiltering && plantingConfig.filteredGeoJson && (
+          <Source id="filtered-planting-units" type="geojson" data={plantingConfig.filteredGeoJson}>
+            <Layer
+              id="planting-units-layer"
+              type="circle"
+              paint={FILTERED_PLANTING_UNITS_CIRCLE_PAINT}
             />
           </Source>
         )}

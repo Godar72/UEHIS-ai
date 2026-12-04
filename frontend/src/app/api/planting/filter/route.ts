@@ -30,7 +30,7 @@ export async function POST(request: Request) {
 
     const payload = await request.json();
     
-    if (!payload.geometry || !payload.scenario_id) {
+    if (!payload.scenario_id || (!payload.geometry && !(payload.center && payload.radius_m))) {
       return NextResponse.json({ error: 'Missing geometry or scenario_id' }, { status: 400 });
     }
 
@@ -53,7 +53,9 @@ export async function POST(request: Request) {
           ...(internalKey ? { 'X-API-Key': internalKey } : {}),
         },
         body: JSON.stringify({
-          geometry: payload.geometry,
+          ...(payload.geometry ? { geometry: payload.geometry } : {}),
+          ...(payload.center ? { center: payload.center } : {}),
+          ...(payload.radius_m ? { radius_m: payload.radius_m } : {}),
           scenario_id: payload.scenario_id,
         }),
         signal: controller.signal,

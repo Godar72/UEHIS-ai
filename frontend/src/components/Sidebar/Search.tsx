@@ -24,9 +24,10 @@ interface SearchProps {
     inCoverage?: boolean;
   }) => void;
   placeholder?: string;
+  clearSignal?: number;
 }
 
-export function Search({ onLocationSelect, placeholder = 'Search a locality, road, or landmark in Pune' }: SearchProps) {
+export function Search({ onLocationSelect, placeholder = 'Search a locality, road, or landmark in Pune', clearSignal }: SearchProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -35,6 +36,16 @@ export function Search({ onLocationSelect, placeholder = 'Search a locality, roa
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [hintMessage, setHintMessage] = useState<string>('');
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (clearSignal && clearSignal > 0) {
+      setQuery('');
+      setResults([]);
+      setHintMessage('');
+      setError(null);
+      setIsOpen(false);
+    }
+  }, [clearSignal]);
 
   const handleSearch = useCallback(async (searchQuery: string) => {
     setLoading(true);

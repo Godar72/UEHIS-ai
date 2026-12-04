@@ -27,10 +27,15 @@ async def filter_planting_units(
     Returns GeoJSON FeatureCollection and summary metrics based on the normalized production schema.
     """
     geometry = payload.get("geometry")
+    center = payload.get("center")
+    radius_m = payload.get("radius_m")
     raw_scenario_id = payload.get("scenario_id")
 
-    if not geometry or not raw_scenario_id:
-        raise HTTPException(status_code=400, detail="Missing geometry or scenario_id")
+    if not raw_scenario_id or (not geometry and not (center and radius_m)):
+        raise HTTPException(status_code=400, detail="Missing geometry (or center/radius_m) or scenario_id")
+
+    if isinstance(geometry, dict) and geometry.get("type") == "Feature" and geometry.get("geometry"):
+        geometry = geometry["geometry"]
 
     resolved_id = SCENARIO_MAP.get(str(raw_scenario_id).strip().lower(), str(raw_scenario_id).strip())
     try:
@@ -38,11 +43,24 @@ async def filter_planting_units(
     except (ValueError, AttributeError):
         raise HTTPException(status_code=400, detail="Invalid scenario_id UUID")
 
-    geom_str = json.dumps(geometry)
+    if geometry:
+        poly_cte = "SELECT ST_Transform(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(:geom), 4326)), 32643) AS geom"
+        query_params = {"geom": json.dumps(geometry), "scenario_id": scenario_uuid}
+    else:
+        try:
+            lat = float(center["lat"])
+            lng = float(center["lng"])
+            rad = float(radius_m)
+            if rad <= 0 or rad > 25000:
+                raise ValueError("radius_m out of range")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid center or radius_m") from exc
+        poly_cte = "SELECT ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(:lng, :lat), 4326), 32643), :radius_m) AS geom"
+        query_params = {"lat": lat, "lng": lng, "radius_m": rad, "scenario_id": scenario_uuid}
 
-    query = text("""
+    query = text(f"""
         WITH poly AS (
-            SELECT ST_Transform(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(:geom), 4326)), 32643) AS geom
+            {poly_cte}
         ),
         filtered_units AS (
             SELECT 
@@ -50,6 +68,7 @@ async def filter_planting_units(
                 pu.geom,
                 b.uehi_score,
                 b.risk_level::text AS risk_level,
+                ca.area_id AS candidate_area_id,
                 ca.candidate_category AS candidate_class,
                 ca.ownership_status,
                 ca.utility_status,
@@ -67,7 +86,7 @@ async def filter_planting_units(
                 LIMIT 1
             ) b ON true
             LEFT JOIN LATERAL (
-                SELECT ca_inner.candidate_category, ca_inner.ownership_status, ca_inner.utility_status, ca_inner.permission_status
+                SELECT ca_inner.area_id, ca_inner.candidate_category, ca_inner.ownership_status, ca_inner.utility_status, ca_inner.permission_status
                 FROM planting_candidate_areas ca_inner
                 WHERE ST_Intersects(pu.geom, ca_inner.geom)
                 ORDER BY ST_Contains(ca_inner.geom, pu.geom) DESC, ca_inner.area_id ASC
@@ -98,12 +117,13 @@ async def filter_planting_units(
                 ), '[]'::json)
             ) AS geojson,
             COUNT(*) AS total_units,
-            AVG(fu.uehi_score) AS mean_uehi
+            AVG(fu.uehi_score) AS mean_uehi,
+            COUNT(DISTINCT fu.candidate_area_id) AS total_candidate_areas
         FROM filtered_units fu;
     """)
 
     try:
-        result = db.execute(query, {"geom": geom_str, "scenario_id": scenario_uuid}).fetchone()
+        result = db.execute(query, query_params).fetchone()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database query failed: {str(e)}")
 
@@ -112,6 +132,7 @@ async def filter_planting_units(
             "geojson": {"type": "FeatureCollection", "features": []},
             "summary": {
                 "total_units": 0,
+                "total_candidate_areas": 0,
                 "mean_uehi": None,
                 "risk_distribution": {},
                 "class_distribution": {}
@@ -121,6 +142,7 @@ async def filter_planting_units(
     geojson = result[0]
     total_units = result[1] or 0
     mean_uehi = result[2]
+    total_candidate_areas = result[3] or 0
 
     features = geojson.get("features", [])
     risk_dist = {}
@@ -148,6 +170,7 @@ async def filter_planting_units(
         "geojson": geojson,
         "summary": {
             "total_units": total_units,
+            "total_candidate_areas": total_candidate_areas,
             "mean_uehi": float(mean_uehi) if mean_uehi is not None else None,
             "risk_distribution": risk_dist,
             "class_distribution": class_dist

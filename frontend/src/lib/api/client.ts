@@ -114,9 +114,10 @@ export const uehisClient = {
   planting: {
     getScenarios: () => fetchAPI('/api/planting/scenarios'),
     getUnitDetail: (unitId: string) => fetchAPI<any>(`/api/planting/units/${unitId}`),
-    filterUnits: (scenarioId: string, geometry: any) => fetchAPI('/api/planting/filter', {
+    filterUnits: (scenarioId: string, geometry: any, options?: RequestInit) => fetchAPI('/api/planting/filter', {
       method: 'POST',
       body: JSON.stringify({ scenario_id: scenarioId, geometry }),
+      ...options,
     }),
   },
   system: {
